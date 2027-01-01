@@ -299,11 +299,11 @@ Needed when the last checkpoint is older than 13 days. Every step writes to prod
    NOTIFY pgrst, 'reload schema';
    -- afterwards: DROP FUNCTION public.off_timeout_probe();
    ```
-2. In psql, not the SQL editor (VACUUM cannot run in a transaction). Note how long the first call takes: it is the flush a single row can trigger. If it needs more than 50 s, lower `gin_pending_list_limit` on that index before going on.
+2. In psql, not the SQL editor (VACUUM cannot run in a transaction). Note how long the first call takes: it is the flush a single row can trigger. If it needs more than 50 s, lower `gin_pending_list_limit` on that index before going on. Before migration 014 the index is called `idx_off_food_name_trgm`.
    ```sql
    SET statement_timeout = 0;
    \timing on
-   SELECT gin_clean_pending_list('public.idx_off_food_name_trgm');
+   SELECT gin_clean_pending_list('public.idx_off_food_search');
    VACUUM (ANALYZE) public.off_food;
    ```
 3. Check free disk space (Supabase → Database → Disk). A full run rewrites every row, so the table (2.1 GB) and its indexes (0.7 GB) can roughly double until autovacuum catches up.
@@ -342,7 +342,7 @@ If the full run stops midway, nothing is lost: rows already written stay, and th
   ```
 
 **`57014: statement timeout` on `upsert_off_products` RPC**
-- The writer auto-bisects the batch and retries on this code (see `OffMirrorWriter.upsertBatchInternal`). One or two splits is normal. A single row that times out is not too heavy; most likely it triggered a flush of the waiting list of `idx_off_food_name_trgm`, which reads many index pages from disk. The writer retries it up to three times.
+- The writer auto-bisects the batch and retries on this code (see `OffMirrorWriter.upsertBatchInternal`). One or two splits is normal. A single row that times out is not too heavy; most likely it triggered a flush of the waiting list of the product-name index (`idx_off_food_search`), which reads many index pages from disk. The writer retries it up to three times.
 - PostgREST connects with `statement_timeout = 8s`. `013_off_import_timeout.sql` gives both import functions 50 s instead. `CREATE OR REPLACE FUNCTION` drops that setting, so check it after every change to these functions:
   ```sql
   SELECT proname, proconfig FROM pg_proc
