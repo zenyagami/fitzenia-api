@@ -236,7 +236,7 @@ gcloud run jobs execute off-ingest \
   --args=--kind=delta \
   --region=europe-north1 --project=fitzenio --wait
 
-# Full reconcile (multi-GB stream, 60–90 min).
+# Full reconcile (14 GB stream, about 3 h; see "Recover the import").
 gcloud run jobs execute off-ingest \
   --args=--kind=full \
   --region=europe-north1 --project=fitzenio --wait
@@ -247,6 +247,8 @@ After each run, audit row lands in `public.off_sync_state` with status, counters
 ### Cloud Scheduler
 
 Two HTTP triggers, off-peak minutes (avoid OFF's CDN spike at :00).
+
+> **State on 2027-01-01:** only `off-delta-daily` exists. `off-full-weekly` was never created, so nothing recovers the import by itself and products deleted at OFF stay in the mirror.
 
 > **Region note.** Cloud Scheduler does NOT run in `europe-north1`. Use `europe-west1` (or another supported Scheduler region) — it just does an HTTP POST to the Job URI, so the Scheduler region and the Job region are independent. The URI host stays `europe-north1-run.googleapis.com`.
 
@@ -271,6 +273,56 @@ gcloud scheduler jobs create http off-full-weekly \
 
 The two jobs serialize via the `off_sync_state` RUNNING-row check inside the ingest code — if delta and full overlap, the second one exits with `status=CANCELLED`.
 
+### Alert on failed runs
+
+`monitoring/off-ingest-failed.json` is an alert policy for every failed `off-ingest` run. Create an e-mail channel once (Console → Monitoring → Alerting → Edit notification channels), then:
+
+```bash
+gcloud beta monitoring channels list --project=fitzenio --format='value(name,displayName)'
+
+gcloud monitoring policies create --project=fitzenio \
+  --policy-from-file=monitoring/off-ingest-failed.json \
+  --notification-channels=<channel name from above>
+```
+
+### Recover the import
+
+Needed when the last checkpoint is older than 13 days. Every step writes to production.
+
+1. Apply `db/migrations/013_off_import_timeout.sql` and run the check at its end. Then prove that the API honours the limit, before a three-hour run depends on it. Create this probe, call it once with the service-role key (`POST /rest/v1/rpc/off_timeout_probe`, body `{}`), and drop it again. It must answer `"50s"` after 45 s. A `57014` after 8 s means: stop here.
+   ```sql
+   CREATE FUNCTION public.off_timeout_probe() RETURNS text LANGUAGE plpgsql
+   SET statement_timeout = '50s' AS $$
+   BEGIN PERFORM pg_sleep(45); RETURN current_setting('statement_timeout'); END $$;
+   REVOKE EXECUTE ON FUNCTION public.off_timeout_probe() FROM PUBLIC, anon, authenticated;
+   GRANT EXECUTE ON FUNCTION public.off_timeout_probe() TO service_role;
+   NOTIFY pgrst, 'reload schema';
+   -- afterwards: DROP FUNCTION public.off_timeout_probe();
+   ```
+2. In psql, not the SQL editor (VACUUM cannot run in a transaction). Note how long the first call takes: it is the flush a single row can trigger. If it needs more than 50 s, lower `gin_pending_list_limit` on that index before going on.
+   ```sql
+   SET statement_timeout = 0;
+   \timing on
+   SELECT gin_clean_pending_list('public.idx_off_food_name_trgm');
+   VACUUM (ANALYZE) public.off_food;
+   ```
+3. Check free disk space (Supabase → Database → Disk). A full run rewrites every row, so the table (2.1 GB) and its indexes (0.7 GB) can roughly double until autovacuum catches up.
+4. Build and deploy the job with `./deploy-ingest.sh`. It builds the checkout it runs in, so merge first: the job must contain the brand fix (`OffBrandName`), or the run stores `xx:` brands again.
+5. Start it after 04:00 UTC, so it ends well before the nightly delta at 03:07. A delta that overlaps is only cancelled. Search is slower while the import runs.
+   ```bash
+   gcloud run jobs execute off-ingest --args=--kind=full \
+     --region=europe-north1 --project=fitzenio
+   ```
+6. Check the result. `status` must be `OK` and the checkpoint at most a few days old:
+   ```sql
+   SELECT job_kind, status, finished_at - started_at AS took, rows_inserted, rows_updated,
+          rows_soft_deleted, to_timestamp(last_modified_t_max) AS checkpoint, error_message
+     FROM public.off_sync_state ORDER BY started_at DESC LIMIT 3;
+   ```
+7. The next nightly delta (03:07 UTC) must also end with `OK`. Then create the alert policy above.
+
+If the full run stops midway, nothing is lost: rows already written stay, and the run can be started again from the beginning.
+
 ### Ingest troubleshooting
 
 **`22P05: unsupported Unicode escape sequence` (`\u0000 cannot be converted to text`)**
@@ -281,8 +333,8 @@ The two jobs serialize via the `off_sync_state` RUNNING-row check inside the ing
 - `pg_trgm` is installed in a different schema across Supabase projects. The migration sets `SET search_path = public, extensions, pg_temp` on every function so the unqualified `%` operator resolves regardless. If you ever see this on a fresh migration, check the function's `search_path` line.
 
 **Stale `RUNNING` row in `off_sync_state` blocking new runs**
-- Happens when a Job dies hard (OOM, node preemption) before it can mark its row `FAILED`. The mutual-exclusion guard treats anything ≤6h old as still running.
-- Wait 6h — the next run will treat it as stale and proceed — or clean it up manually:
+- Happens when a Job dies hard (OOM, node preemption) before it can mark its row `FAILED`. The mutual-exclusion guard treats anything ≤7h old as still running.
+- Wait 7h — the next run will treat it as stale and proceed — or clean it up manually:
   ```sql
   UPDATE public.off_sync_state
      SET status = 'FAILED', finished_at = now()
@@ -290,10 +342,15 @@ The two jobs serialize via the `off_sync_state` RUNNING-row check inside the ing
   ```
 
 **`57014: statement timeout` on `upsert_off_products` RPC**
-- The writer auto-bisects the batch and retries on this code (see `OffMirrorWriter.upsertBatchInternal`). One or two splits is normal; persistent timeouts at batch size 1 mean a single row is genuinely too heavy (rare — usually a pathological `nutriments` blob) or the Supabase tier needs more headroom.
+- The writer auto-bisects the batch and retries on this code (see `OffMirrorWriter.upsertBatchInternal`). One or two splits is normal. A single row that times out is not too heavy; most likely it triggered a flush of the waiting list of `idx_off_food_name_trgm`, which reads many index pages from disk. The writer retries it up to three times.
+- PostgREST connects with `statement_timeout = 8s`. `013_off_import_timeout.sql` gives both import functions 50 s instead. `CREATE OR REPLACE FUNCTION` drops that setting, so check it after every change to these functions:
+  ```sql
+  SELECT proname, proconfig FROM pg_proc
+   WHERE proname IN ('upsert_off_products', 'soft_delete_off_unseen');
+  ```
 
 **Delta aborts with `checkpoint outside delta window`**
-- The last successful run is older than ~13 days, so OFF's 14-day delta archive can't bridge the gap. Fix: run `--kind=full` once; subsequent deltas resume normally.
+- The checkpoint is older than ~13 days, so OFF's 14-day delta archive can't bridge the gap. Fix: see "Recover the import". A delta dry-run fails the same check, so it cannot be used as a smoke test here.
 
 **`gpt-image-2`-style "verified org required"**
 - Not relevant to the ingest Job — that's only in the AI progress projection feature.
@@ -387,7 +444,7 @@ gcloud scheduler jobs create http usda-mirror-monthly \
 - Fix: load the page manually; if the URL pattern changed, update `BRANDED_PATTERN` / `FOUNDATION_PATTERN` in `UsdaReleaseDetector.kt`. If transient, the next monthly cron retries.
 
 **Stale `RUNNING` row in `usda_sync_state` blocking new runs**
-- USDA's window is **8 h** (vs OFF's 6 h) — Branded reconcile is bigger and the timeout cushion is wider.
+- USDA's window is **8 h** (vs OFF's 7 h) — Branded reconcile is bigger and the timeout cushion is wider.
 - If a run was killed mid-stream by Cloud Run timeout: `UPDATE public.usda_sync_state SET status='CANCELLED', finished_at=now() WHERE status='RUNNING' AND started_at < now() - interval '8 hours';`
 
 **Statement timeout on `upsert_usda_foods`**

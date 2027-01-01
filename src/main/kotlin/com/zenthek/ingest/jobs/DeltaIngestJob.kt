@@ -11,7 +11,7 @@ import org.slf4j.LoggerFactory
 
 /**
  * Daily delta job. Processes every OFF delta file newer than the last
- * successful checkpoint, batched into the bulk upsert RPC. Aborts (status
+ * checkpoint, batched into the bulk upsert RPC. Aborts (status
  * `FAILED`) when the checkpoint sits outside OFF's ~14-day delta window —
  * a full reconcile must run first to recover.
  */
@@ -38,8 +38,11 @@ class DeltaIngestJob(
         val runId = state.beginRun(jobKind = "DELTA", dryRun = dryRun)
         log.info("[OFF-INGEST] delta started runId={} dryRun={}", runId, dryRun)
 
+        var newCheckpoint = 0L
+        val processedFiles = mutableListOf<String>()
+
         try {
-            val checkpoint = state.lastSuccessfulRun()?.lastModifiedTMax ?: 0L
+            val checkpoint = state.checkpoint() ?: 0L
             val nowSeconds = System.currentTimeMillis() / 1000L
 
             if (checkpoint > 0 && nowSeconds - checkpoint > deltaWindowSeconds) {
@@ -68,8 +71,7 @@ class DeltaIngestJob(
 
             var totalInserted = 0L
             var totalUpdated = 0L
-            var newCheckpoint = checkpoint
-            val processedFiles = mutableListOf<String>()
+            newCheckpoint = checkpoint
 
             for (file in pending) {
                 val fileResult = ingestFile(file)
@@ -99,7 +101,14 @@ class DeltaIngestJob(
             )
         } catch (t: Throwable) {
             log.error("[OFF-INGEST] delta failed runId={} msg={}", runId, t.message, t)
-            state.finishRun(runId, "FAILED", errorMessage = t.message)
+            // Files that were imported completely stay imported: keep the
+            // checkpoint, so the next run has less to do instead of more.
+            state.finishRun(
+                runId, "FAILED",
+                lastModifiedTMax = newCheckpoint.takeIf { processedFiles.isNotEmpty() },
+                deltaFilesProcessed = processedFiles.takeIf { it.isNotEmpty() },
+                errorMessage = t.message,
+            )
             throw t
         }
     }

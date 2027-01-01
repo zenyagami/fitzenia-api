@@ -20,6 +20,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 
 class OffMirrorWriterTest {
 
@@ -90,6 +91,37 @@ class OffMirrorWriterTest {
     }
 
     @Test
+    fun `upsertBatch retries a single row that hits the statement timeout`() = runBlocking {
+        var calls = 0
+        val engine = MockEngine {
+            calls += 1
+            if (calls < 3) respondJson(STATEMENT_TIMEOUT, HttpStatusCode.InternalServerError)
+            else respondJson("""[{"inserted":1,"updated":0}]""")
+        }
+
+        val counts = buildWriter(engine).upsertBatch(listOf(row("1")))
+
+        assertEquals(3, calls)
+        assertEquals(1, counts.inserted)
+    }
+
+    @Test
+    fun `upsertBatch gives up on a single row and names the database error`() = runBlocking {
+        var calls = 0
+        val engine = MockEngine {
+            calls += 1
+            respondJson(STATEMENT_TIMEOUT, HttpStatusCode.InternalServerError)
+        }
+
+        val failure = assertFailsWith<IllegalStateException> {
+            buildWriter(engine).upsertBatch(listOf(row("1")))
+        }
+
+        assertEquals(4, calls)
+        assertTrue(failure.message.orEmpty().contains("57014"))
+    }
+
+    @Test
     fun `upsertBatch fails non timeout Supabase errors`() = runBlocking {
         val engine = MockEngine {
             respondJson(
@@ -105,6 +137,11 @@ class OffMirrorWriterTest {
         assertTrue(failure.message.orEmpty().contains("500"))
     }
 
+    private companion object {
+        const val STATEMENT_TIMEOUT =
+            """{"code":"57014","details":null,"hint":null,"message":"canceling statement due to statement timeout"}"""
+    }
+
     private fun buildWriter(engine: MockEngine): OffMirrorWriter {
         val httpClient = HttpClient(engine) {
             install(ContentNegotiation) {
@@ -115,6 +152,7 @@ class OffMirrorWriterTest {
             httpClient = httpClient,
             supabaseUrl = "https://example.supabase.co",
             serviceRoleKey = "service-key",
+            singleRowRetryDelay = Duration.ZERO,
         )
     }
 

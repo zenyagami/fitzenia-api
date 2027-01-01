@@ -14,10 +14,11 @@ spec:
       taskCount: 1
       template:
         spec:
-          # Cloud Run Job timeout. Sized for the full reconcile (multi-GB stream +
-          # batched REST upserts can take 60-90 min on prod). Delta runs finish in
+          # Cloud Run Job timeout. Sized for the full reconcile (14 GB stream +
+          # batched REST upserts took 2 h 38 min in May 2026). Keep in step with
+          # OffJsonlStreamReader and the 7 h stale window in OffSyncStateGateway. Delta runs finish in
           # 5-15 min so the headroom is generous.
-          timeoutSeconds: 14400
+          timeoutSeconds: 21600
           # No retries — a failed run logs FAILED to off_sync_state and exits. The
           # next scheduled run picks up from the last OK checkpoint. Auto-retry
           # would just rerun the same expensive stream and trip the
