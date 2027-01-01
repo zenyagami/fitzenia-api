@@ -71,7 +71,7 @@ class OpenFoodFactsClient(private val httpClient: HttpClient) {
         locale: String?,
         country: String?
     ): UpstreamSearchPage = coroutineScope {
-        val countryTag = countryToTag(country)
+        val countryTag = OffCountryTag.of(country)
         val langs = buildLangs(locale, country)
 
         if (countryTag == null) {
@@ -239,21 +239,6 @@ class OpenFoodFactsClient(private val httpClient: HttpClient) {
     private fun countryPrimaryLang(country: String?): String? {
         val iso = country?.trim()?.uppercase()?.takeIf { it.length == 2 && it.all(Char::isLetter) } ?: return null
         return COUNTRY_PRIMARY_LANG[iso]
-    }
-
-    /**
-     * Converts an ISO 3166-1 alpha-2 code into OFF's countries_tags slug format.
-     * `DE` → `en:germany`, `US` → `en:united-states`, `MX` → `en:mexico`.
-     * Returns null for `null`, `GLOBAL`, or any code Java's Locale doesn't recognize.
-     */
-    private fun countryToTag(country: String?): String? {
-        val iso = country?.trim()?.uppercase()?.takeIf { it.length == 2 && it.all(Char::isLetter) } ?: return null
-        if (iso == "GLOBAL") return null
-        val englishName = java.util.Locale.Builder().setRegion(iso).build()
-            .getDisplayCountry(java.util.Locale.ENGLISH)
-            ?.takeIf { it.isNotBlank() }
-            ?: return null
-        return "en:" + englishName.lowercase().replace(Regex("\\s+"), "-")
     }
 
     private companion object {

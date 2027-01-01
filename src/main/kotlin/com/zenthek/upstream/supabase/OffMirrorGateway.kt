@@ -1,6 +1,7 @@
 package com.zenthek.upstream.supabase
 
 import com.zenthek.config.SupabaseConfig
+import com.zenthek.upstream.openfoodfacts.OffCountryTag
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.bearerAuth
@@ -58,7 +59,7 @@ class OffMirrorGateway(
         country: String? = null,
         limit: Int = 25,
     ): Result<List<OffMirrorProduct>> = runCatching {
-        val countryTag = country?.takeIf { it.isNotBlank() && it != "GLOBAL" }?.let { "en:${it.lowercase()}" }
+        val countryTag = OffCountryTag.of(country)
         val response = httpClient.post("$baseUrl/rest/v1/rpc/off_search_candidates") {
             applyServiceRoleAuth()
             contentType(ContentType.Application.Json)
