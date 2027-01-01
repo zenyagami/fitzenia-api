@@ -304,7 +304,7 @@ Production also mirrors the USDA FoodData Central (FDC) **Branded** + **Foundati
 
 **Read path (prod only).** `UsdaMirrorGateway` (service-role REST) is constructed in `Application.module()` only when `readEnabled`. Two access methods:
 - `findByBarcode(code)` — `gtin_upc` lookup; called by `FoodService.getByBarcode` after the OFF mirror miss and before the live OFF/USDA fallback.
-- `candidatesFor(query, limit)` — pg_trgm-ranked recall via `public.usda_search_candidates(p_query, p_limit)`. **No country parameter** — FDC is US-only data. Called by `SmartSearchOrchestrator` in phase 1 alongside the OFF mirror.
+- `candidatesFor(query, limit)` — pg_trgm-ranked recall via `public.usda_search_candidates(p_query, p_limit)`. **No country parameter** — FDC is US-only data, so it is only searched when the user's country is US. Called by `SmartSearchOrchestrator` in phase 1 alongside the OFF mirror.
 
 **Write path (separate Cloud Run Job, prod only).** `com.zenthek.ingest.UsdaIngestMain` builds a separate Jib image (`gcr.io/fitzenio/fitzenio-usda-ingest`). One scheduled invocation:
 - **Monthly full reconcile** (`--kind=full`, 1st of month 04:37 UTC). FDC ships **bi-annual full snapshots only** (April + December) — no deltas. The job scrapes `https://fdc.nal.usda.gov/download-datasets/` for the latest dated zip URLs, compares against the last `OK` `release_date` in `usda_sync_state`, and short-circuits with `status=NO_NEW_RELEASE` when unchanged. On a real release, streams Branded (3.1 GB unzipped) then Foundation (6.5 MB) via `ZipInputStream` + Jackson token-streaming, batched 500-row upserts to `public.upsert_usda_foods(items JSONB)`, then `public.soft_delete_usda_unseen(p_before)`.

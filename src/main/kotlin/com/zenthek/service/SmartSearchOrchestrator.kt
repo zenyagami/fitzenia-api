@@ -464,7 +464,7 @@ class SmartSearchOrchestrator internal constructor(
     ): UpstreamSearchPage = coroutineScope {
         // Phase 1: mirrors in parallel.
         val offMirrorDeferred = async { fetchOffMirrorCandidates(normalizedQuery, country, pageSize) }
-        val usdaMirrorDeferred = async { fetchUsdaMirrorCandidates(normalizedQuery, pageSize) }
+        val usdaMirrorDeferred = async { fetchUsdaMirrorCandidates(normalizedQuery, country, pageSize) }
         val offMirrorHits = offMirrorDeferred.await()
         val usdaMirrorHits = usdaMirrorDeferred.await()
         val mirrorMerged = dedupById(offMirrorHits + usdaMirrorHits)
@@ -525,12 +525,16 @@ class SmartSearchOrchestrator internal constructor(
      * Local USDA mirror candidate recall. Returns empty when [usdaMirror] is
      * null (dev) or the gateway errors. ResultKind classification matches
      * `UsdaMapper.mapSearchItemWithKind`: foundation_food → GENERIC,
-     * branded_food → BRANDED. No country filter — FDC is US-only.
+     * branded_food → BRANDED. Only for US users, like the live USDA search:
+     * the rows are American products, and five hits skip the live search, so
+     * "milch" in Germany would return nothing but US "MILK".
      */
     private suspend fun fetchUsdaMirrorCandidates(
         normalizedQuery: String,
+        country: String,
         pageSize: Int,
     ): List<InternalFoodItem> {
+        if (country != "US") return emptyList()
         val gateway = usdaMirror ?: return emptyList()
         val rows = runCatching { gateway.candidatesFor(normalizedQuery, pageSize).getOrThrow() }
             .onFailure { log.warn("[SMART] usda mirror candidatesFor failed: {}", it.message) }
@@ -558,7 +562,7 @@ class SmartSearchOrchestrator internal constructor(
         // and pagination behavior stays identical to the pre-mirror code path.
         val (mirrorMerged, off, usda) = if (page == 0) {
             val offMirrorDeferred = async { fetchOffMirrorCandidates(normalizedQuery, country, pageSize) }
-            val usdaMirrorDeferred = async { fetchUsdaMirrorCandidates(normalizedQuery, pageSize) }
+            val usdaMirrorDeferred = async { fetchUsdaMirrorCandidates(normalizedQuery, country, pageSize) }
             val offMirrorHits = offMirrorDeferred.await()
             val usdaMirrorHits = usdaMirrorDeferred.await()
             val merged = dedupById(offMirrorHits + usdaMirrorHits)
