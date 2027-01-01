@@ -1,5 +1,16 @@
 package com.zenthek.service
 
+import com.zenthek.config.SupabaseConfig
+import com.zenthek.config.SupabaseJwtVerificationMode
+import com.zenthek.upstream.usda.UsdaMirrorGateway
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.http.HttpHeaders
+import io.ktor.http.headersOf
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.serialization.json.Json
 import com.zenthek.ai.AiClassifyInput
 import com.zenthek.ai.AiClassifyResult
 import com.zenthek.ai.AiGenerateInput
@@ -34,6 +45,21 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SmartSearchOrchestratorTest {
+
+    @Test
+    fun `USDA mirror is searched for US users only`() = runBlocking {
+        suspend fun search(locale: String, country: String) = buildOrchestrator(
+            off = { _, _, _, _, _ -> page(listOf(brandedItem("OFF_1", "Frische Milch", brand = "Weihenstephan"))) },
+            usda = { _, _, _, _, _ -> UpstreamSearchPage.EMPTY },
+            ai = FakeAi(),
+            catalog = FakeCatalog(),
+            config = defaultConfig().copy(enabled = false),
+            usdaMirror = usdaMirrorWithFiveHits(),
+        ).search("milch", locale, country, page = 0, pageSize = 10).brandedMatches.map { it.id }
+
+        assertEquals(listOf("OFF_1"), search("de-DE", "DE"))
+        assertEquals((1..5).map { "USDA_$it" }, search("en-US", "US"))
+    }
 
     // -----------------------------------------------------------------------
     // Flag-off + page > 0
@@ -624,15 +650,29 @@ class SmartSearchOrchestratorTest {
         usda: UpstreamSearchFn,
         ai: AiSearchClient,
         catalog: CanonicalCatalogGateway,
-        config: SmartSearchConfig = defaultConfig()
+        config: SmartSearchConfig = defaultConfig(),
+        usdaMirror: UsdaMirrorGateway? = null,
     ) = SmartSearchOrchestrator(
         offSearch = off,
         usdaSearch = usda,
         catalog = catalog,
         ai = ai,
         config = config,
-        backgroundScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+        backgroundScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()),
+        usdaMirror = usdaMirror,
     )
+
+    /** A USDA mirror with enough hits to skip the live search. */
+    private fun usdaMirrorWithFiveHits(): UsdaMirrorGateway {
+        val rows = (1..5).joinToString(",", "[", "]") {
+            """{"fdc_id":$it,"data_type":"branded_food","description":"MILK","energy_kcal_100g":60,"protein_100g":3}"""
+        }
+        val http = HttpClient(MockEngine { respond(rows, headers = headersOf(HttpHeaders.ContentType, "application/json")) }) {
+            install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+        }
+        val supabase = SupabaseConfig("https://example.supabase.co", "test-key", null, SupabaseJwtVerificationMode.JWKS)
+        return UsdaMirrorGateway(http, supabase, "key")
+    }
 
     private fun page(items: List<InternalFoodItem>, hasMore: Boolean = false) =
         UpstreamSearchPage(items, hasMore)
