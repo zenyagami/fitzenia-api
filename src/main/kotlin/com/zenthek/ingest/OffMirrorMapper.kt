@@ -15,7 +15,7 @@ import kotlinx.serialization.json.longOrNull
  * `public.off_food`.
  *
  * OFF rows contain ~hundreds of fields; we keep only what the API actually uses
- * plus the full `nutriments` block (long-tail nutrients). The mapper is
+ * plus the long-tail nutrients in `nutriments`. The mapper is
  * permissive — any per-field decode error is swallowed and the field becomes
  * null. Hard requirements are `code` and `last_modified_t`; rows missing either
  * are dropped (mapper returns null).
@@ -26,7 +26,7 @@ object OffMirrorMapper {
         val code = obj["code"]?.stringOrNull()?.takeIf(String::isNotBlank) ?: return null
         val lastModified = obj["last_modified_t"]?.longOrNumberOrNull() ?: return null
 
-        val nutriments = obj["nutriments"]?.jsonObjectOrNull()
+        val nutriments = nutrientsPer100g(obj)
 
         return OffMirrorRow(
             code = sanitize(code),
@@ -45,10 +45,50 @@ object OffMirrorMapper {
             saturatedFat100g = nutriments?.get("saturated-fat_100g")?.numericOrNull(),
             fiber100g = nutriments?.get("fiber_100g")?.numericOrNull(),
             sodium100g = nutriments?.get("sodium_100g")?.numericOrNull(),
-            nutriments = nutriments?.let(::sanitizeJson)?.jsonObjectOrNull(),
+            nutriments = nutriments?.let(::longTail)?.let(::sanitizeJson)?.jsonObjectOrNull(),
             lastModifiedT = lastModified,
         )
     }
+
+    // -----------------------------------------------------------------------
+    // Nutrition
+    // -----------------------------------------------------------------------
+
+    /** Nutrients that have a column of their own, or only repeat one. */
+    private val COLUMN_KEYS = setOf(
+        "energy-kcal_100g", "energy-kj_100g", "energy_100g", "proteins_100g", "carbohydrates_100g",
+        "sugars_100g", "fat_100g", "saturated-fat_100g", "fiber_100g", "sodium_100g", "salt_100g",
+    )
+
+    /**
+     * Nutrient values per 100 g (or 100 ml) under their `<name>_100g` keys.
+     *
+     * Since March 2026 (OFF schema 1004) the exports carry them in
+     * `nutrition.aggregated_set.nutrients` and leave `nutriments` empty. Values
+     * there are already normalized: grams, kcal and kJ. Older exports only have
+     * `nutriments`.
+     */
+    private fun nutrientsPer100g(obj: JsonObject): JsonObject? {
+        val aggregated = obj["nutrition"]?.jsonObjectOrNull()?.get("aggregated_set")?.jsonObjectOrNull()
+            ?: return obj["nutriments"]?.jsonObjectOrNull()?.takeIf { it.isNotEmpty() }
+        if (aggregated["per"]?.stringOrNull() !in PER_100) return null
+
+        val values = aggregated["nutrients"]?.jsonObjectOrNull().orEmpty().mapNotNull { (name, element) ->
+            val nutrient = element.jsonObjectOrNull() ?: return@mapNotNull null
+            // OFF calculates estimates from the ingredient list. We only show what the label says.
+            if (nutrient["source"]?.stringOrNull() == "estimate") return@mapNotNull null
+            val value = nutrient["value"]?.numericOrNull() ?: return@mapNotNull null
+            "${name}_100g" to JsonPrimitive(value)
+        }
+        return if (values.isEmpty()) null else JsonObject(values.toMap())
+    }
+
+    private fun longTail(nutrients: JsonObject): JsonObject? =
+        nutrients.filterKeys { it.endsWith("_100g") && it !in COLUMN_KEYS }
+            .takeIf { it.isNotEmpty() }
+            ?.let(::JsonObject)
+
+    private val PER_100 = setOf("100g", "100ml")
 
     // -----------------------------------------------------------------------
     // Sanitization

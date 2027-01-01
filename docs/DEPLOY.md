@@ -289,7 +289,7 @@ gcloud monitoring policies create --project=fitzenio \
 
 Needed when the last checkpoint is older than 13 days. Every step writes to production.
 
-> **Do not run a full import before `OffMirrorMapper` reads the new nutrition format.** Since March 2026 the OFF exports carry nutrition in `nutrition.aggregated_set.nutrients` (schema 1004) and `nutriments` is empty. An import with the current mapper replaces the nutrition values that are still there with nothing.
+> The deployed job must contain the nutrition change in `OffMirrorMapper` (`nutrition.aggregated_set`). With an older image a full import removes the nutrition values that are still there. About 80% of the rows gain nutrition values, so the table grows: check the disk in step 3.
 
 1. Apply `db/migrations/013_off_import_timeout.sql` and run the check at its end. Then prove that the API honours the limit, before a three-hour run depends on it. Create this probe, call it once with the service-role key (`POST /rest/v1/rpc/off_timeout_probe`, body `{}`), and drop it again. It must answer `"50s"` after 45 s. A `57014` after 8 s means: stop here.
    ```sql
