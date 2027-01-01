@@ -20,6 +20,8 @@
 --            Runs in one transaction. On prod the index build takes minutes:
 --            searches keep working meanwhile, but writes wait, so start it
 --            only while no import is running.
+--            Watch the free memory of the server during the build and cancel
+--            the build (pg_cancel_backend) if it keeps falling.
 
 BEGIN;
 SET LOCAL statement_timeout = 0;
@@ -30,16 +32,26 @@ SET LOCAL statement_timeout = 0;
 -- ---------------------------------------------------------------------------
 -- Both `public` and `extensions` are listed because pg_trgm lives in a
 -- different schema on dev and prod.
+--
+-- Keep this in plpgsql. As a `LANGUAGE sql` function it held about 400 bytes
+-- per call until the statement ended. Over 4.9M rows that is 2 GB, and the
+-- first build on prod (2027-01-01) ran the 1 GB server out of memory and
+-- restarted the database.
 CREATE OR REPLACE FUNCTION public.food_search_keys(p_name TEXT, p_countries TEXT[])
 RETURNS TEXT[]
-LANGUAGE sql
+LANGUAGE plpgsql
 IMMUTABLE
 PARALLEL SAFE
 SET search_path = public, extensions, pg_temp
 AS $$
-    SELECT array_agg(c || ':' || n)
-    FROM (SELECT cardinality(show_trgm(p_name)) AS n) AS name,
-         unnest(array_append(p_countries, '*')) AS c;
+DECLARE
+    v_trigrams INT := cardinality(show_trgm(p_name));
+BEGIN
+    RETURN ARRAY(
+        SELECT c || ':' || v_trigrams
+          FROM unnest(array_append(p_countries, '*')) AS c
+    );
+END;
 $$;
 
 REVOKE EXECUTE ON FUNCTION public.food_search_keys(TEXT, TEXT[]) FROM PUBLIC, anon, authenticated;
