@@ -14,6 +14,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.delay
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -26,6 +27,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import org.slf4j.LoggerFactory
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Writes OFF mirror rows back to Supabase via the service-role REST endpoint.
@@ -44,6 +47,7 @@ class OffMirrorWriter(
     private val httpClient: HttpClient,
     supabaseUrl: String,
     private val serviceRoleKey: String,
+    private val singleRowRetryDelay: Duration = 10.seconds,
 ) {
     private val log = LoggerFactory.getLogger(OffMirrorWriter::class.java)
     private val baseUrl = supabaseUrl.trimEnd('/')
@@ -53,7 +57,11 @@ class OffMirrorWriter(
         return upsertBatchInternal(rows, depth = 0)
     }
 
-    private suspend fun upsertBatchInternal(rows: List<OffMirrorRow>, depth: Int): UpsertCounts {
+    private suspend fun upsertBatchInternal(
+        rows: List<OffMirrorRow>,
+        depth: Int,
+        singleRowAttempt: Int = 1,
+    ): UpsertCounts {
         if (rows.isEmpty()) return UpsertCounts.EMPTY
         val startedAt = System.nanoTime()
         val response = try {
@@ -67,6 +75,9 @@ class OffMirrorWriter(
             }
         } catch (timeout: HttpRequestTimeoutException) {
             val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            if (rows.size == 1 && singleRowAttempt < MAX_SINGLE_ROW_ATTEMPTS) {
+                return retrySingleRow(rows, depth, singleRowAttempt, elapsedMs)
+            }
             return splitTimedOutBatchOrThrow(
                 rows = rows,
                 depth = depth,
@@ -87,17 +98,42 @@ class OffMirrorWriter(
                 )
                 return splitBatch(rows, depth)
             }
+            if (failure.code == STATEMENT_TIMEOUT_CODE && singleRowAttempt < MAX_SINGLE_ROW_ATTEMPTS) {
+                return retrySingleRow(rows, depth, singleRowAttempt, elapsedMs)
+            }
             log.error(
                 "[OFF-INGEST] upsertBatch failed status={} code={} message={} batchSize={} elapsedMs={} depth={} " +
                     "sampleCodes={} body={}",
                 response.status.value, failure.code, failure.message, rows.size,
                 elapsedMs, depth, sampleCodes(rows), body.take(500),
             )
-            throw IllegalStateException("upsert_off_products RPC failed with ${response.status.value}")
+            throw IllegalStateException(
+                "upsert_off_products RPC failed with ${response.status.value} " +
+                    "(code=${failure.code}, message=${failure.message})"
+            )
         }
         // The RPC returns a TABLE, which PostgREST renders as a single-row JSON array.
         val parsed = response.body<List<UpsertResult>>().firstOrNull() ?: UpsertResult(0L, 0L)
         return UpsertCounts(inserted = parsed.inserted, updated = parsed.updated)
+    }
+
+    /**
+     * A single row that times out is not too big; most likely it triggered a
+     * flush of the GIN waiting list on the product name. Later attempts
+     * usually get through, so pause and try again before failing the run.
+     */
+    private suspend fun retrySingleRow(
+        rows: List<OffMirrorRow>,
+        depth: Int,
+        attempt: Int,
+        elapsedMs: Long,
+    ): UpsertCounts {
+        log.warn(
+            "[OFF-INGEST] upsertBatch single row timed out; retrying attempt={} elapsedMs={} code={}",
+            attempt, elapsedMs, rows.single().code,
+        )
+        delay(singleRowRetryDelay)
+        return upsertBatchInternal(rows, depth, singleRowAttempt = attempt + 1)
     }
 
     private suspend fun splitTimedOutBatchOrThrow(
@@ -211,6 +247,7 @@ class OffMirrorWriter(
 
     private companion object {
         const val STATEMENT_TIMEOUT_CODE = "57014"
+        const val MAX_SINGLE_ROW_ATTEMPTS = 4
     }
 }
 

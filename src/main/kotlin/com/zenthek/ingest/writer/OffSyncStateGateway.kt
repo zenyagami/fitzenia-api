@@ -37,23 +37,26 @@ class OffSyncStateGateway(
     private val baseUrl = supabaseUrl.trimEnd('/')
 
     /**
-     * Returns the most recent successful run of either kind (`DELTA` or `FULL`).
-     * Used by the delta job to compute its checkpoint — if the latest success
-     * was a full run, we still pick up from there because a full pass also
-     * advances `last_modified_t_max` to the dump's high-water mark.
+     * Returns how far the mirror is up to date (`last_modified_t`), or null
+     * when nothing was imported yet. Counts full runs, finished deltas, and the
+     * files a failed delta completed before it stopped. Dry runs write no food
+     * rows, so they never count.
      */
-    suspend fun lastSuccessfulRun(): OffSyncStateRow? {
+    suspend fun checkpoint(): Long? {
         val response = httpClient.get("$baseUrl/rest/v1/off_sync_state") {
             applyServiceRoleAuth()
-            parameter("status", "eq.OK")
+            parameter("dry_run", "is.false")
+            parameter("last_modified_t_max", "not.is.null")
+            // Newest run, not highest value: a full run on an older dump
+            // puts older rows back, and the deltas after it must run again.
             parameter("order", "finished_at.desc.nullslast")
             parameter("limit", 1)
         }
         if (!response.status.isSuccess()) {
-            log.warn("[OFF-INGEST] lastSuccessfulRun failed status={}", response.status.value)
+            log.warn("[OFF-INGEST] checkpoint lookup failed status={}", response.status.value)
             return null
         }
-        return response.body<List<OffSyncStateRow>>().firstOrNull()
+        return response.body<List<OffSyncStateRow>>().firstOrNull()?.lastModifiedTMax
     }
 
     /**
@@ -61,7 +64,7 @@ class OffSyncStateGateway(
      * than that are treated as crashed and ignored). Callers use this for
      * coarse-grained mutual exclusion between concurrent ingest invocations.
      */
-    suspend fun activeRunningRow(staleAfterSeconds: Long = 6 * 3600L): OffSyncStateRow? {
+    suspend fun activeRunningRow(staleAfterSeconds: Long = 7 * 3600L): OffSyncStateRow? {
         val response = httpClient.get("$baseUrl/rest/v1/off_sync_state") {
             applyServiceRoleAuth()
             parameter("status", "eq.RUNNING")
@@ -75,8 +78,8 @@ class OffSyncStateGateway(
         val rows = response.body<List<OffSyncStateRow>>()
         // Naïve-but-good-enough staleness gate: row must have started within the
         // configured window. This avoids needing a tight DB clock comparison —
-        // the staleness threshold is generous (default 6h, matches Job timeout +
-        // headroom). A truly stuck row blocks at most one cycle.
+        // the staleness threshold is generous (default 7h: the 6h Job timeout
+        // plus headroom). A truly stuck row blocks at most one cycle.
         val cutoff = java.time.Instant.now().minusSeconds(staleAfterSeconds)
         return rows.firstOrNull { row ->
             runCatching { java.time.Instant.parse(row.startedAt) }

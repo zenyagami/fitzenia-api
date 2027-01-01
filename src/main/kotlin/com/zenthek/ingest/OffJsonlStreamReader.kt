@@ -41,7 +41,7 @@ class OffJsonlStreamReader(
         url: String,
         progressEvery: Long = 100_000L,
         onProgress: suspend (rowsRead: Long) -> Unit = {},
-        requestTimeoutMillis: Long = 4 * 60 * 60 * 1000L, // 4h, matches Job timeout
+        requestTimeoutMillis: Long = 6 * 60 * 60 * 1000L, // 6h, matches Job timeout
         block: suspend (JsonObject) -> Unit,
     ) {
         log.info("[OFF-INGEST] streamRows opening url={}", url)
