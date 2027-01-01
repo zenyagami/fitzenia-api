@@ -1,5 +1,6 @@
 package com.zenthek.ingest
 
+import com.zenthek.mapper.OffBrandName
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -87,16 +88,18 @@ object OffMirrorMapper {
     }
 
     /**
-     * OFF JSONL `brands` is a comma-separated string in the v1 export shape.
-     * We split it; `brands_tags` (already a list) is preferred when present
-     * because it survives display-text changes. Falls back to splitting the
-     * csv. Whitespace-only entries are dropped.
+     * OFF JSONL `brands` is the comma-separated display text ("Sainsbury's").
+     * It wins over `brands_tags`, which holds taxonomy ids ("xx:sainsbury-s")
+     * and is only used when the display text is missing. Language prefixes and
+     * blank entries are dropped.
      */
     private fun parseBrands(obj: JsonObject): List<String>? {
-        val tags = obj["brands_tags"]?.stringList()?.filter(String::isNotBlank)
-        if (!tags.isNullOrEmpty()) return tags
-        val csv = obj["brands"]?.stringOrNull() ?: return null
-        return csv.split(',').map(String::trim).filter(String::isNotBlank).ifEmpty { null }
+        val displayNames = obj["brands"]?.stringOrNull()?.split(',').orEmpty()
+            .mapNotNull(OffBrandName::withoutLanguagePrefix)
+        if (displayNames.isNotEmpty()) return displayNames
+        return obj["brands_tags"]?.stringList().orEmpty()
+            .mapNotNull(OffBrandName::withoutLanguagePrefix)
+            .ifEmpty { null }
     }
 
     // -----------------------------------------------------------------------

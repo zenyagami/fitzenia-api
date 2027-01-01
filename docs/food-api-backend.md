@@ -798,10 +798,7 @@ Apply this to all food names from USDA. OFF and FatSecret names are already mixe
 
 ### Brand extraction from OFF
 
-OFF `brands` field is comma-separated. Take the first entry only:
-```kotlin
-val brand = brands?.split(",")?.firstOrNull()?.trim()?.ifBlank { null }
-```
+Take the first entry only: `brands` is comma-separated text on the product endpoint and in the JSONL exports, and a list in search-a-licious. Search results and `brands_tags` carry a language prefix and sometimes a slug (`xx:Lite n easy`, `xx:lite-n-easy`), so every OFF brand goes through `OffBrandName` before it is shown. Rows in `off_food` are cleaned on read.
 
 ### Sodium unit unification
 

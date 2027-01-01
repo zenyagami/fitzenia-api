@@ -24,8 +24,8 @@ object OpenFoodFactsMapper {
      * apply so a corrupt mirror row never leaks an empty card to the client.
      */
     fun mapMirrorRow(row: OffMirrorProduct): FoodItem? {
-        val brand = row.primaryBrand?.trim()?.ifBlank { null }
-            ?: row.brands?.firstOrNull()?.trim()?.ifBlank { null }
+        val brand = OffBrandName.readable(row.primaryBrand)
+            ?: OffBrandName.readable(row.brands?.firstOrNull())
         val name = row.productName?.trim()?.ifBlank { null } ?: brand
         if (name.isNullOrBlank()) return null
 
@@ -62,7 +62,7 @@ object OpenFoodFactsMapper {
     }
 
     fun map(product: OpenFoodFactsProduct): FoodItem? {
-        val brand = product.brands?.split(",")?.firstOrNull()?.trim()?.ifBlank { null }
+        val brand = OffBrandName.withoutLanguagePrefix(product.brands?.split(",")?.firstOrNull())
         val name = product.productName?.trim()?.ifBlank { null } ?: brand
         if (name.isNullOrBlank()) return null
 
@@ -87,7 +87,7 @@ object OpenFoodFactsMapper {
     }
 
     fun mapV3Search(product: OpenFoodFactsV3SearchProduct): FoodItem? {
-        val brand = product.brands?.firstOrNull()?.trim()?.ifBlank { null }
+        val brand = OffBrandName.readable(product.brands?.firstOrNull())
         val name = product.productName?.trim()?.ifBlank { null } ?: brand
         if (name.isNullOrBlank()) return null
 
