@@ -275,7 +275,7 @@ The two jobs serialize via the `off_sync_state` RUNNING-row check inside the ing
 
 ### Alert on failed runs
 
-`monitoring/off-ingest-failed.json` is an alert policy for every failed `off-ingest` run. Create an e-mail channel once (Console → Monitoring → Alerting → Edit notification channels), then:
+`monitoring/off-ingest-failed.json` is an alert policy for every failed `off-ingest` run. It is active in the project `fitzenio` since 2027-01-02, with two e-mail channels (the addresses are only kept in Google Cloud). To set it up again: create an e-mail channel once (Console → Monitoring → Alerting → Edit notification channels), then:
 
 ```bash
 gcloud beta monitoring channels list --project=fitzenio --format='value(name,displayName)'
