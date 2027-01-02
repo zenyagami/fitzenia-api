@@ -323,6 +323,8 @@ Needed when the last checkpoint is older than 13 days. Every step writes to prod
    ```
 7. The next nightly delta (03:07 UTC) must also end with `OK`. Then create the alert policy above.
 
+If `status` is `OK` but `error_message` starts with "clean-up failed", all products are up to date; only products that OFF has removed are still visible. Run `SELECT public.soft_delete_off_unseen('<cutoff from the message>');` once by hand.
+
 If the full run stops midway, nothing is lost: rows already written stay, and the run can be started again from the beginning.
 
 ### Ingest troubleshooting
