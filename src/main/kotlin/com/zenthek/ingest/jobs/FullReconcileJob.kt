@@ -5,6 +5,7 @@ import com.zenthek.ingest.OffMirrorMapper
 import com.zenthek.ingest.OffMirrorRow
 import com.zenthek.ingest.writer.OffMirrorWriter
 import com.zenthek.ingest.writer.OffSyncStateGateway
+import kotlinx.coroutines.CancellationException
 import org.slf4j.LoggerFactory
 import java.time.Instant
 
@@ -71,8 +72,20 @@ class FullReconcileJob(
             }
             flush()
 
+            // All rows are written at this point. A failing clean-up only leaves
+            // products in place that OFF has removed, so it must not cost the
+            // checkpoint of a run that took hours.
+            var cleanupError: String? = null
             val softDeleted = if (!dryRun) {
-                writer.softDeleteUnseen(runStart.toString())
+                try {
+                    writer.softDeleteUnseen(runStart.toString())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log.error("[OFF-INGEST] full clean-up failed runId={} cutoff={}", runId, runStart, e)
+                    cleanupError = "clean-up failed, cutoff=$runStart: ${e.message}"
+                    0L
+                }
             } else {
                 log.info("[OFF-INGEST] full dryRun: skipping soft-delete pass (would have used cutoff={})", runStart)
                 0L
@@ -84,6 +97,7 @@ class FullReconcileJob(
                 rowsUpdated = updated,
                 rowsSoftDeleted = softDeleted,
                 lastModifiedTMax = maxLastModified.takeIf { it > 0 },
+                errorMessage = cleanupError,
             )
             log.info(
                 "[OFF-INGEST] full finished runId={} inserted={} updated={} softDeleted={} maxModified={}",

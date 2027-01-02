@@ -48,6 +48,7 @@ class OffMirrorWriter(
     supabaseUrl: String,
     private val serviceRoleKey: String,
     private val singleRowRetryDelay: Duration = 10.seconds,
+    private val cleanupRetryDelay: Duration = 30.seconds,
 ) {
     private val log = LoggerFactory.getLogger(OffMirrorWriter::class.java)
     private val baseUrl = supabaseUrl.trimEnd('/')
@@ -168,8 +169,25 @@ class OffMirrorWriter(
     /**
      * Soft-deletes rows whose `synced_at` is older than [before]. Must be
      * called only at the end of a successful full reconcile.
+     *
+     * Right after a full run the `synced_at` index still holds an entry for
+     * every old row version, so the first attempt can hit the statement
+     * timeout. Postgres marks the dead entries it passes, and the next attempt
+     * skips them: pause and try again.
      */
     suspend fun softDeleteUnseen(before: String): Long {
+        repeat(MAX_CLEANUP_ATTEMPTS - 1) { attempt ->
+            try {
+                return softDeleteUnseenOnce(before)
+            } catch (timeout: CleanupTimeoutException) {
+                log.warn("[OFF-INGEST] softDeleteUnseen timed out; retrying attempt={}", attempt + 1)
+                delay(cleanupRetryDelay)
+            }
+        }
+        return softDeleteUnseenOnce(before)
+    }
+
+    private suspend fun softDeleteUnseenOnce(before: String): Long {
         val response = httpClient.post("$baseUrl/rest/v1/rpc/soft_delete_off_unseen") {
             applyServiceRoleAuth()
             applyLongTimeout()
@@ -182,6 +200,7 @@ class OffMirrorWriter(
                 "[OFF-INGEST] softDeleteUnseen failed status={} body={}",
                 response.status.value, body.take(500),
             )
+            if (parseSupabaseFailure(body).code == STATEMENT_TIMEOUT_CODE) throw CleanupTimeoutException()
             throw IllegalStateException("soft_delete_off_unseen RPC failed with ${response.status.value}")
         }
         // PostgREST scalar-RPC body shape can be a bare number (`42`) or a
@@ -240,6 +259,9 @@ class OffMirrorWriter(
         }
     }
 
+    private class CleanupTimeoutException :
+        IllegalStateException("soft_delete_off_unseen hit the statement timeout")
+
     private data class SupabaseFailure(
         val code: String? = null,
         val message: String? = null,
@@ -248,6 +270,7 @@ class OffMirrorWriter(
     private companion object {
         const val STATEMENT_TIMEOUT_CODE = "57014"
         const val MAX_SINGLE_ROW_ATTEMPTS = 4
+        const val MAX_CLEANUP_ATTEMPTS = 6
     }
 }
 

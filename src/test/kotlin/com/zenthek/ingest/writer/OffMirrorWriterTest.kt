@@ -137,6 +137,30 @@ class OffMirrorWriterTest {
         assertTrue(failure.message.orEmpty().contains("500"))
     }
 
+    @Test
+    fun `softDeleteUnseen tries again after a statement timeout`() = runBlocking {
+        var calls = 0
+        val engine = MockEngine {
+            calls += 1
+            if (calls < 3) respondJson(STATEMENT_TIMEOUT, HttpStatusCode.InternalServerError) else respondJson("42")
+        }
+
+        assertEquals(42L, buildWriter(engine).softDeleteUnseen("2027-01-01T00:00:00Z"))
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun `softDeleteUnseen does not repeat other errors`() = runBlocking {
+        var calls = 0
+        val engine = MockEngine {
+            calls += 1
+            respondJson("""{"code":"42501","message":"permission denied"}""", HttpStatusCode.Forbidden)
+        }
+
+        assertFailsWith<IllegalStateException> { buildWriter(engine).softDeleteUnseen("2027-01-01T00:00:00Z") }
+        assertEquals(1, calls)
+    }
+
     private companion object {
         const val STATEMENT_TIMEOUT =
             """{"code":"57014","details":null,"hint":null,"message":"canceling statement due to statement timeout"}"""
@@ -153,6 +177,7 @@ class OffMirrorWriterTest {
             supabaseUrl = "https://example.supabase.co",
             serviceRoleKey = "service-key",
             singleRowRetryDelay = Duration.ZERO,
+            cleanupRetryDelay = Duration.ZERO,
         )
     }
 
